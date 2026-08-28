@@ -1,0 +1,25 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+.env
+# 生成的 route tileset 与中间产物
+out/
+data-index/
+*.local.json
+# Playwright 快照/控制台导出
+.playwright-mcp/
+
+# 本地真实倾斜摄影数据（体积很大，不提交到代码仓库）
+b3dm/
+
+# 本地调试截图与一次性探测脚本
+*.png
+/diag_*.ts
+/probe_*.ts
+
+# 本地技术资料附件
+*.docx
+
+# 本地交付副本（与 src/ 重复，不作为仓库源码）
+/交付/

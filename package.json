@@ -1,0 +1,29 @@
+{
+  "name": "route-3dtiles-cut",
+  "version": "0.1.0",
+  "private": true,
+  "description": "由无人机任务航线对倾斜摄影 3D Tiles 做逻辑裁切(Cut Unit 子树 + Synthetic Tileset),生成 Cesium 可加载的轻量 route tileset.json",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "demo:start": "bash scripts/start-demo.sh",
+    "cut": "tsx src/cli.ts cut",
+    "inspect": "tsx src/cli.ts inspect",
+    "demo": "tsx src/demo/serve.ts"
+  },
+  "dependencies": {
+    "cesium": "^1.122.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  }
+}

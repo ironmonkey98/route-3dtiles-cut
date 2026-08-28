@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>航线裁切演示 · 真实三维模型加载</title>
+<link rel="stylesheet" href="/cesium/Widgets/widgets.css" />
+<link rel="icon" href="data:," />
+<style>
+  :root {
+    --panel-bg: #0e1622;
+    --panel-line: #233247;
+    --text: #dbe6f5;
+    --text-dim: #8aa0bd;
+    --accent: #37b8f0;
+    --accent-2: #ffd24a;
+    --sel-fill: rgba(36, 193, 148, 0.34);
+    --sel-line: #24c194;
+    --dim-fill: rgba(120, 138, 160, 0.10);
+    --dim-line: rgba(140, 158, 180, 0.45);
+  }
+  html, body, #cesiumContainer { height: 100%; margin: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+
+  /* 右侧控制面板 */
+  #panel {
+    position: absolute; top: 12px; right: 12px; width: 300px; z-index: 10;
+    background: var(--panel-bg); color: var(--text);
+    border: 1px solid var(--panel-line); border-radius: 10px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .45);
+    font-size: 13px; line-height: 1.5; max-height: calc(100% - 24px); overflow: auto;
+  }
+  #panel header { padding: 10px 14px; border-bottom: 1px solid var(--panel-line); }
+  #panel header h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .5px; }
+  #panel header p { margin: 4px 0 0; color: var(--text-dim); font-size: 12px; }
+  .sec { padding: 10px 14px; border-bottom: 1px solid var(--panel-line); }
+  .sec:last-child { border-bottom: none; }
+  .sec label { display: block; margin-bottom: 6px; color: var(--text-dim); font-size: 12px; }
+  select, input[type=range] { width: 100%; box-sizing: border-box; }
+  select {
+    background: #101b2b; color: var(--text); border: 1px solid var(--panel-line);
+    border-radius: 6px; padding: 5px 8px; font-size: 13px; outline: none;
+  }
+  .presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .presets button, .toggles button {
+    background: #142239; color: var(--text); border: 1px solid var(--panel-line);
+    border-radius: 6px; padding: 6px 0; cursor: pointer; font-size: 12px;
+    transition: background .15s, border-color .15s;
+  }
+  .presets button:hover, .toggles button:hover { background: #1a2b47; }
+  .presets button.active { border-color: var(--accent); color: #fff; background: #12324a; }
+  .presets button.active::after { content: " ✓"; color: var(--accent-2); }
+  .toggles button.active { border-color: var(--accent); color: #fff; background: #12324a; }
+  .slider-row { display: flex; align-items: center; gap: 8px; }
+  .slider-row input { flex: 1; }
+  .slider-row .val { color: var(--accent-2); font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
+  .toggles { display: flex; gap: 8px; }
+  .toggles button { flex: 1; }
+  .toggles button.off { opacity: .45; }
+
+  #stats .row { display: flex; justify-content: space-between; padding: 2px 0; }
+  #stats .row .k { color: var(--text-dim); }
+  #stats .row .v { font-variant-numeric: tabular-nums; font-weight: 600; }
+  #stats .row .v.good { color: var(--accent-2); }
+  #stats .big { text-align: center; padding: 8px 0 4px; }
+  #stats .big .num { font-size: 30px; font-weight: 700; color: var(--accent-2); }
+  #stats .big .cap { color: var(--text-dim); font-size: 12px; }
+  .note { color: var(--text-dim); font-size: 11px; margin-top: 6px; }
+
+  #status {
+    position: absolute; left: 12px; bottom: 12px; z-index: 10;
+    background: rgba(14, 22, 34, .82); color: var(--text-dim);
+    border: 1px solid var(--panel-line); border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; max-width: 60%;
+  }
+  #status.error { color: #ff8080; border-color: #7a2f2f; }
+
+  /* Cesium 自带组件在深色面板外,叠在面板下层 */
+  .cesium-viewer-bottom, .cesium-widget-credits { display: none !important; }
+</style>
+</head>
+<body>
+<div id="cesiumContainer"></div>
+
+<div id="panel">
+  <header>
+    <h1>✈ 航线裁切 · 真实三维模型</h1>
+    <p>无人机任务航线 → 走廊 → 命中最深叶子 → Route Tileset(不重切模型,仅加载航带内最高清晰度)</p>
+  </header>
+
+  <div class="sec">
+    <label for="dataset">演示数据集</label>
+    <select id="dataset"></select>
+    <div class="note" id="datasetNote"></div>
+    <div class="toggles" style="margin-top:8px">
+      <button id="toggleBasemap">底图:卫星影像</button>
+    </div>
+  </div>
+
+  <div class="sec">
+    <label>加载方式(三维模型)</label>
+    <div class="toggles">
+      <button id="modePlanA" title="Cesium 原生 HLOD 金字塔:载入原 tileset.json 根,保留 LOD 层级">方案A · 原生金字塔</button>
+      <button id="modeLeaf" title="leafMode 走廊裁切:航带内命中最深叶子,扁平不保留 LOD">走廊裁切</button>
+    </div>
+    <div class="note" id="modeNote" style="margin-top:6px">方案A:保留完整金字塔,高空粗 LOD、近处细 LOD,内存最省。</div>
+  </div>
+
+  <div class="sec" id="secRoute">
+    <label>自动规划航线(预设任务)</label>
+    <div class="presets" id="presets"></div>
+    <div class="note" id="presetsModeNote">方案A 不依赖航线;切到「走廊裁切」后按航线筛选。</div>
+  </div>
+
+  <div class="sec" id="secBuffer">
+    <label for="buffer">业务 Buffer(米)&nbsp;·&nbsp;实际筛选 = Buffer × 安全系数 1.3</label>
+    <div class="slider-row">
+      <input type="range" id="buffer" min="20" max="500" step="10" value="50" />
+      <span class="val" id="bufferVal">50 m</span>
+    </div>
+    <div class="toggles">
+      <button id="toggle3D" title="显示/隐藏三维模型" class="active">三维模型</button>
+      <button id="toggleFootprints" title="显示/隐藏 Cut Unit 命中框" class="off">命中框</button>
+      <button id="toggleCorridor" title="显示/隐藏航线与走廊" class="active">走廊</button>
+    </div>
+    <div class="note">三维模型为<b>真实 b3dm</b>。方案A 保留完整金字塔;走廊裁切仅加载航带命中的最深叶子(任意高度可见)。命中框 / 走廊为 2D 叠加层,可独立开关。</div>
+  </div>
+
+  <div class="sec" id="stats">
+    <!-- 方案A 读数:原生金字塔内存/加载指标(常驻块数随视角变) -->
+    <div id="statsPlanA">
+      <div class="big"><span class="num" id="paResident">—</span><div class="cap">常驻块数(渲染中)</div></div>
+      <div class="row"><span class="k">真实下载(本次会话)</span><span class="v" id="paDownload">—</span></div>
+      <div class="row"><span class="k">内容体积(含缓存)</span><span class="v" id="paContent">—</span></div>
+      <div class="row"><span class="k">首帧时间</span><span class="v" id="paFirstFrame">—</span></div>
+      <div class="toggles" style="margin-top:8px">
+        <button id="toggleDebug" title="Cesium 屏幕左上角叠层:SSE/瓦片数/内存估算">Cesium 调试叠层</button>
+      </div>
+      <div class="note">方案A:保留完整 HLOD 金字塔,高空粗 LOD、近处细 LOD。常驻块数与下载随视角变化;真实下载命中浏览器磁盘缓存(immutable)时为 0。</div>
+    </div>
+    <!-- 走廊裁切读数:leafMode 裁减比 -->
+    <div id="statsLeaf">
+      <div class="big"><span class="num" id="statRatio">—</span><div class="cap">字节裁减比例</div></div>
+      <div class="row"><span class="k">数据集最深叶子总数</span><span class="v" id="statTotal">—</span></div>
+      <div class="row"><span class="k">命中(需加载)</span><span class="v good" id="statSelected">—</span></div>
+      <div class="row"><span class="k">不加载(裁掉)</span><span class="v" id="statDropped">—</span></div>
+      <div class="row"><span class="k">有效筛选半径</span><span class="v" id="statEff">—</span></div>
+      <div class="note" id="statBytesNote"></div>
+    </div>
+  </div>
+
+  <div class="sec" id="secCache">
+    <label>本地持久缓存 · L23/L24</label>
+    <div class="row"><span class="k">缓存状态</span><span class="v" id="cacheStatus">未初始化</span></div>
+    <div class="row"><span class="k">已缓存</span><span class="v" id="cacheProgress">—</span></div>
+    <div class="row"><span class="k">存储空间</span><span class="v" id="cacheStorage">—</span></div>
+    <div class="toggles" style="margin-top:8px">
+      <button id="startCache" title="按清单分批下载 L23/L24 到 Cache API">开始缓存</button>
+      <button id="pauseCache" title="暂停新下载,已完成内容保留">暂停</button>
+      <button id="clearCache" title="清理当前数据集的持久缓存">清理</button>
+    </div>
+    <div class="note" id="cacheNote">Service Worker + Cache API;预缓存不会把全部模型加载到 Cesium、RAM 或 GPU。</div>
+  </div>
+</div>
+
+<div id="status">正在连接后端…</div>
+
+<div class="legend" style="display:none" id="legendNote"></div>
+
+<script>
+  window.CESIUM_BASE_URL = '/cesium';
+</script>
+<script src="/cesium/Cesium.js"></script>
+<script src="/cache-manager.js"></script>
+<script>
+'use strict';
+/* global Cesium */
+const API = '/api/3dtiles/route-cut';
+const SAFETY_MARGIN = 1.3;
+
+// 预设任务航线(相对数据集包围盒自动生成 → 即"自动规划")
+const PRESETS = {
+  ew:  { name: '东西向', fn: b => makeRoute(b, [{x: .12, y: .50}, {x: .88, y: .50}]) },
+  ns:  { name: '南北向', fn: b => makeRoute(b, [{x: .50, y: .10}, {x: .50, y: .90}]) },
+  diag:{ name: '斜向', fn: b => makeRoute(b, [{x: .12, y: .82}, {x: .88, y: .18}]) },
+  serpent: { name: '蛇形', fn: b => makeRoute(b, [
+    {x: .15, y: .35}, {x: .85, y: .35}, {x: .85, y: .65}, {x: .15, y: .65}, {x: .15, y: .85}, {x: .85, y: .85},
+  ]) },
+};
+
+// 首次调 API 前还没有数据集包围盒:用厦门一带的引导航线先取 bbox,随即重跑真实预设。
+const BOOTSTRAP_ROUTE = [[118.169, 24.461, 100], [118.191, 24.485, 100]];
+
+const state = {
+  datasetId: null,
+  bbox: null,            // 数据集包围盒(首次 route-cut 返回)
+  routeKey: 'ew',
+  bufferMeters: 50,      // 航带:航线两侧各 50m = 100m 宽(筛选窗口 = 50 × 1.3 = 65m)
+  footprints: [],
+  show3D: true,          // 三维模型层(默认开)
+  showFootprints: false, // Cut Unit 命中框(默认关,三维为主视图)
+  showCorridor: true,    // 航线 + 走廊(默认开)
+  basemap: 'esri',
+  // 加载方式(默认方案A:原生金字塔,即"先试试方案A"):
+  //   planA = Cesium 原生 HLOD 金字塔遍历(载入原 tileset.json 根,保留 LOD 层级);
+  //   leaf  = leafMode 走廊裁切(航带内命中最深叶子,扁平,不保留 LOD)。
+  loadMode: 'planA',
+};
+let cacheManifest = null;
+let cacheManager = null;
+
+// Buffer 滑块去抖:拖动过程中只更新显示值,停止 ~300ms 后才触发 route-cut,
+// 避免拖动一次触发多次 runRouteCut → tileset 反复重建、全部 b3dm 重新下载。
+let bufferDebounceId = null;
+
+// ---- 底图:Esri 卫星影像(中国大陆可达,默认为主),可切 OSM ----
+const BASEMAPS = {
+  esri: {
+    label: '卫星影像',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    credit: 'Esri, Maxar, Earthstar Geographics',
+  },
+  osm: {
+    label: 'OSM 路网',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    credit: '© OpenStreetMap contributors',
+  },
+};
+
+// ---- Cesium 初始化(本地构建,无 ion token) ----
+const viewer = new Cesium.Viewer('cesiumContainer', {
+  baseLayer: new Cesium.ImageryLayer(
+    new Cesium.UrlTemplateImageryProvider({
+      url: BASEMAPS.esri.url,
+      credit: BASEMAPS.esri.credit,
+      maximumLevel: 19,
+    })
+  ),
+  timeline: false,
+  animation: false,
+  baseLayerPicker: false,
+  geocoder: false,
+  homeButton: false,
+  sceneModePicker: false,
+  navigationHelpButton: false,
+  fullscreenButton: false,
+  infoBox: false,
+  selectionIndicator: false,
+});
+viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#071019');
+viewer.scene.globe.enableLighting = false;
+viewer.scene.globe.depthTestAgainstTerrain = false;
+// 暴露给控制台调试(演示页,便于核对 tileset 状态)。
+window.viewer = viewer;
+
+// 初始视角直接落在厦门(五缘湾一带),避免默认视角悬在美西上空。
+viewer.camera.setView({
+  destination: Cesium.Cartesian3.fromDegrees(118.18, 24.473, 38000),
+  orientation: { heading: 0, pitch: -Cesium.Math.toRadians(60), roll: 0 },
+});
+
+// 三维模型(route tileset → 真实 b3dm)。
+let tileset = null;
+
+function setBasemap(key) {
+  state.basemap = key;
+  const b = BASEMAPS[key];
+  viewer.imageryLayers.removeAll();
+  viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+    url: b.url,
+    credit: b.credit,
+    maximumLevel: 19,
+  }));
+  el('toggleBasemap').textContent = '底图:' + b.label;
+}
+
+// 加载计时(首帧时间用):fromUrl 起点 / 首个"网络请求清空"时刻。
+let loadStartPerf = 0;
+let firstFramePerf = null;
+
+/**
+ * 底层三维模型加载(方案A 原生金字塔 与 走廊裁切 leafMode 共用)。
+ * 只负责:移除旧 tileset → fromUrl → 设内存预算(§5.3)→ 加入场景 → 首帧计时。
+ * 取景(flyTo)由调用方按模式决定,不在此函数内做。
+ *
+ * @param {string} tilesetUrl  原生金字塔传 /3dtiles/{id}/content/tileset.json;走廊裁切传 route-tilesets URL。
+ */
+async function load3DTiles(tilesetUrl, maximumScreenSpaceError = 4) {
+  if (tileset) {
+    stopPlanAStats();            // 切换模型:停掉上一个 tileset 的统计读循环。
+    viewer.scene.primitives.remove(tileset);
+    tileset = null;
+  }
+  if (!tilesetUrl) {
+    setStatus('✘ 无命中单元,未生成 Route Tileset', true);
+    return null;
+  }
+  firstFramePerf = null;
+  loadStartPerf = performance.now();
+  setStatus('加载三维模型…');
+  try {
+    tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl, {
+      // 复合总览会覆盖大范围,使用更小 SSE 才会继续下探各子数据集的 HLOD。
+      maximumScreenSpaceError,
+    });
+    // 内存预算(§5.3 闪烁修复):tile 缓存数 + 字节预算合计 3.5GB。
+    // 方案A 原生金字塔本身内存更省(SSE 驱动只渲染当前层级),但沿用同一预算以对齐对比环境;
+    // leafMode 高空视锥覆盖大量叶子时尤其需要,避免 root gate 自激振荡导致闪烁。
+    tileset.tileCacheSize = 700;
+    tileset.cacheBytes = 2684354560; // 2.5GB
+    tileset.maximumCacheOverflowBytes = 1073741824; // 1GB(合计 3.5GB 预算)
+    // 首帧时间代理:fromUrl 之后首个"无剩余请求"时刻(网络批次清空、模型就绪)。
+    // Cesium 1.144 已将 tileLoadProgressEvent 改名为 loadProgress,且它是 Event 对象
+    // (内部 Cesium 会调 this.loadProgress.raiseEvent(n)),外部只能用 .addEventListener,
+    // 绝不能赋值为普通函数(会破坏内部 raiseEvent 调用)。
+    tileset.loadProgress.addEventListener((remainingRequests) => {
+      if (firstFramePerf === null && remainingRequests === 0) {
+        firstFramePerf = performance.now();
+      }
+    });
+    viewer.scene.primitives.add(tileset);
+    tileset.show = state.show3D;
+    return tileset;
+  } catch (e) {
+    setStatus('✘ 三维模型加载失败: ' + e.message, true);
+    return null;
+  }
+}
+
+/** 方案A:载入原 tileset.json 根,Cesium 原生 HLOD 金字塔遍历(保留 LOD 层级)。
+ *  数据集 `__all__`(全部)载复合 Tileset of Tilesets:18 个 external 引用一次 fromUrl。 */
+async function loadPlanA() {
+  if (!state.datasetId) { setStatus('✘ 无数据集', true); return; }
+  const url = state.datasetId === '__all__'
+    ? '/all-tilesets/composite/tileset.json'
+    : '/3dtiles/' + state.datasetId + '/content/tileset.json';
+  setStatus(state.datasetId === '__all__' ? '分片总览 · 载入 18 数据集复合 tileset…' : '方案A · 载入原生金字塔…');
+  // 复合入口只负责组合数据集，不额外改变原生 HLOD 的 SSE 行为。
+  const ts = await load3DTiles(url, 4);
+  if (!ts) return;
+  // 根 BV 是 box、无预知 bbox → 用 Cesium 载入后算好的 boundingSphere 取景,不手动解析 box。
+  viewer.camera.flyToBoundingSphere(ts.boundingSphere, {
+    offset: new Cesium.HeadingPitchRange(0, -Cesium.Math.toRadians(55), ts.boundingSphere.radius * 2.2),
+    duration: 1.2,
+  });
+  startPlanAStats();
+  setStatus(state.datasetId === '__all__' ? '✔ 分片总览 · 18 数据集已加载(共享内存预算)' : '✔ 方案A · 原生金字塔已加载(保留 LOD 层级)');
+}
+
+// ---- 方案A 实时统计读数(常驻块数 / 真实下载字节 / 首帧时间)----
+// Cesium 1.122 bundle 无公开"常驻块数"getter:selectedTiles 内部为 this._selectedTiles(数组),
+// 故直接读 tileset._selectedTiles.length。真实下载用 Resource Timing(transferSize),
+// 命中浏览器磁盘缓存(immutable)时 transferSize=0 —— 这正是缓存层①生效的体现。
+let planAStatsTimer = null;
+
+function planAContentUrls() {
+  if (!state.datasetId) return null;
+  // "全部"复合 tileset 跨 18 个数据集 → 放宽到 /3dtiles/ 前缀,统计覆盖所有子集。
+  return state.datasetId === '__all__' ? '/3dtiles/' : '/3dtiles/' + state.datasetId + '/content/';
+}
+
+function downloadBytesForDataset() {
+  const prefix = planAContentUrls();
+  if (!prefix) return { transfer: 0, encoded: 0 };
+  let transfer = 0, encoded = 0;
+  for (const r of performance.getEntriesByType('resource')) {
+    // Resource Timing 的 name 是**绝对 URL**(如 http://host/3dtiles/…),prefix 是相对路径,
+    // 故用 includes 匹配(===0 永远不成立,会把字节误报为 0)。prefix 已含 datasetId,不会串数据集。
+    if (r.name.includes(prefix)) {
+      transfer += r.transferSize || 0;   // 真实网络字节(缓存命中 = 0)
+      encoded += r.encodedBodySize || 0; // 内容体积(含缓存)
+    }
+  }
+  return { transfer, encoded };
+}
+
+function startPlanAStats() {
+  stopPlanAStats();
+  planAStatsTimer = setInterval(() => {
+    if (!tileset) return;
+    // 常驻块数:当前正在渲染的 tile 数(随相机高度变化)。
+    const resident = (tileset._selectedTiles && tileset._selectedTiles.length) || 0;
+    const db = downloadBytesForDataset();
+    el('paResident').textContent = resident.toLocaleString('zh-CN');
+    el('paDownload').textContent =
+      fmtBytes(db.transfer) + (db.encoded > db.transfer ? ' (缓存 ' + fmtBytes(db.encoded) + ')' : '');
+    el('paContent').textContent = fmtBytes(db.encoded);
+    el('paFirstFrame').textContent =
+      firstFramePerf !== null ? ((firstFramePerf - loadStartPerf) / 1000).toFixed(2) + ' s' : '…';
+  }, 500);
+}
+
+function stopPlanAStats() {
+  if (planAStatsTimer) { clearInterval(planAStatsTimer); planAStatsTimer = null; }
+}
+
+/** 按当前 loadMode 切换 UI:统计区(方案A / 走廊裁切读数互斥)+ leaf 专用控件(航线/Buffer)。 */
+function syncStatsPanelMode() {
+  const isPlanA = state.loadMode === 'planA';
+  el('statsPlanA').style.display = isPlanA ? '' : 'none';
+  el('statsLeaf').style.display = isPlanA ? 'none' : '';
+  // 航线预设与 Buffer 只服务走廊裁切;方案A 不依赖航线 → 整块隐藏,避免误触 leaf 加载。
+  el('secRoute').style.display = isPlanA ? 'none' : '';
+  el('secBuffer').style.display = isPlanA ? 'none' : '';
+}
+
+/**
+ * 切换加载方式并立即按其加载(方案A 原生金字塔 / leafMode 走廊裁切)。
+ * 相同模式早退,避免无谓重建。换模式不改数据集 → 保留 state.bbox。
+ */
+async function setLoadMode(mode) {
+  if (mode === state.loadMode) return;
+  // "全部"复合 tileset 只服务原生金字塔(方案A);走廊裁切需按单数据集 route-cut。
+  if (mode === 'leaf' && state.datasetId === '__all__') {
+    setStatus('「全部」不支持走廊裁切,请选单个数据集后再切', true);
+    return;
+  }
+  state.loadMode = mode;
+  syncToggle('modePlanA', mode === 'planA');
+  syncToggle('modeLeaf', mode === 'leaf');
+  syncStatsPanelMode();
+  stopPlanAStats(); // 旧模式统计循环先停,新加载者按需再起。
+  if (mode === 'planA') await loadPlanA();
+  else await runRouteCut();
+}
+
+// 分层数据源:footprints / corridor / route 各自独立清除与显隐。
+let footprintsGroup = null;
+let corridorGroup = null;
+let routeGroup = null;
+async function initLayers() {
+  footprintsGroup = await viewer.dataSources.add(new Cesium.CustomDataSource('footprints'));
+  corridorGroup = await viewer.dataSources.add(new Cesium.CustomDataSource('corridor'));
+  routeGroup = await viewer.dataSources.add(new Cesium.CustomDataSource('route'));
+}
+
+// ---- 航线预设 ----
+function makeRoute(b, stops) {
+  const pad = Math.min((b.maxLon - b.minLon), (b.maxLat - b.minLat)) * 0.02;
+  return stops.map((s, i) => [
+    b.minLon + (b.maxLon - b.minLon) * s.x,
+    b.minLat + (b.maxLat - b.minLat) * s.y,
+    100 + i * 20, // 高度(米)
+  ]);
+}
+
+function flyToBbox(b) {
+  const cx = (b.minLon + b.maxLon) / 2;
+  const cy = (b.minLat + b.maxLat) / 2;
+  const w = (b.maxLon - b.minLon) * 101523; // ≈ 1°经度 @24°(厦门)
+  const h = (b.maxLat - b.minLat) * 111132;
+  const r = Math.max(w, h) * 0.9;
+  viewer.camera.flyTo({
+    destination: Cesium.Cartesian3.fromDegrees(cx, cy - r * 0.35, r * 3.2),
+    orientation: { heading: 0, pitch: -Math.PI / 2.2, roll: 0 },
+    duration: 1.0,
+  });
+}
+
+/**
+ * 任务视角:飞到任务带中心附近、沿航线方向低空俯视。
+ * 最深叶子模式:叶子 tile 任意高度都渲染,此视角即展示"100m 航带内最高清晰度模型"。
+ */
+function flyToMission(corridor) {
+  const pts = corridor.route;
+  let clon = 0, clat = 0;
+  for (const p of pts) { clon += p[0]; clat += p[1]; }
+  clon /= pts.length; clat /= pts.length;
+  const [lon0, lat0] = pts[0];
+  const [lon1, lat1] = pts[pts.length - 1];
+  const meanLat = ((lat0 + lat1) / 2) * (Math.PI / 180);
+  const heading = Math.atan2(
+    (lon1 - lon0) * Math.cos(meanLat), // 东向分量(经度 × cos(lat))
+    lat1 - lat0,                       // 北向分量
+  );
+  viewer.camera.flyTo({
+    destination: Cesium.Cartesian3.fromDegrees(clon, clat, 150),
+    orientation: { heading, pitch: -Cesium.Math.toRadians(55), roll: 0 },
+    duration: 1.2,
+  });
+}
+
+// ---- 调后端真实流水线 ----
+async function runRouteCut() {
+  // 方案A 不跑 leaf 流水线;拦下切模式时在途的 Buffer 去抖定时器。
+  if (state.loadMode === 'planA') return;
+  const b = state.bbox;
+  const route = b ? PRESETS[state.routeKey].fn(b) : BOOTSTRAP_ROUTE;
+  setStatus('计算中…');
+  try {
+    const resp = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        datasetId: state.datasetId,
+        route,
+        bufferMeters: state.bufferMeters,
+        safetyMargin: SAFETY_MARGIN,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+    if (!state.bbox) {
+      // 引导调用:拿到数据集包围盒后立即用真实预设航线重跑。
+      state.bbox = data.bbox;
+      flyToBbox(data.bbox);
+      renderPresets();
+      return runRouteCut();
+    }
+    state.footprints = data.footprints;
+    drawRoute(data.corridor);
+    drawCorridor(data.corridor);
+    drawFootprints(data.footprints);
+    drawStats(data.stats, data.corridor);
+    load3DTiles(data.tilesetUrl);
+    flyToMission(data.corridor);
+    setStatus(`✔ ${data.datasetId} · 命中单元 ${data.stats.selectedCount}/${data.stats.totalCount} · 三维模型已切换`);
+  } catch (e) {
+    setStatus('✘ ' + e.message, true);
+  }
+}
+
+// ---- 绘制 ----
+function degrees(pair) { return pair; }
+
+function drawRoute(corridor) {
+  routeGroup.entities.removeAll();
+  const pts = corridor.route.flatMap(degrees);
+  routeGroup.entities.add({
+    polyline: {
+      positions: Cesium.Cartesian3.fromDegreesArray(pts),
+      width: 5,
+      material: Cesium.Color.fromCssColorString('#ffd24a'),
+      clampToGround: false,
+    },
+    show: state.showCorridor,
+  });
+  corridor.route.forEach((p) => {
+    routeGroup.entities.add({
+      position: Cesium.Cartesian3.fromDegrees(p[0], p[1], 0),
+      point: { pixelSize: 9, color: Cesium.Color.fromCssColorString('#ffd24a'), outlineColor: Cesium.Color.BLACK, outlineWidth: 2 },
+      show: state.showCorridor,
+    });
+  });
+}
+
+function drawCorridor(corridor) {
+  corridorGroup.entities.removeAll();
+  corridorGroup.entities.add({
+    polygon: {
+      hierarchy: Cesium.Cartesian3.fromDegreesArray(corridor.outline.flatMap(degrees)),
+      material: Cesium.Color.fromCssColorString('#ff9d3b').withAlpha(0.10),
+      outline: true,
+      outlineColor: Cesium.Color.fromCssColorString('#ff9d3b').withAlpha(0.9),
+      outlineWidth: 2,
+      height: 0,
+    },
+    show: state.showCorridor,
+  });
+}
+
+function drawFootprints(footprints) {
+  footprintsGroup.entities.removeAll();
+  for (const f of footprints) {
+    const [w, s, e, n] = [f.minLon, f.minLat, f.maxLon, f.maxLat];
+    footprintsGroup.entities.add({
+      rectangle: {
+        coordinates: Cesium.Rectangle.fromDegrees(w, s, e, n),
+        material: f.selected ? Cesium.Color.fromCssColorString('#24c194').withAlpha(0.34)
+                             : Cesium.Color.fromCssColorString('#7890a0').withAlpha(0.10),
+        outline: true,
+        outlineColor: f.selected
+          ? Cesium.Color.fromCssColorString('#24c194')
+          : Cesium.Color.fromCssColorString('#8c9eb4').withAlpha(0.45),
+        outlineWidth: f.selected ? 2 : 1,
+        height: 0,
+      },
+      show: state.showFootprints,
+    });
+  }
+}
+
+// ---- 统计 ----
+function fmt(n) {
+  return Number.isFinite(n) ? n.toLocaleString('zh-CN') : '—';
+}
+
+function fmtBytes(n) {
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
+function drawStats(stats, corridor) {
+  // 大数字 = 字节裁减比(真实 b3dm 体积);无字节统计时退回单元数口径。
+  const byteKnown = stats.estimatedTotalBytes > 0;
+  const ratio = byteKnown
+    ? stats.reductionRatio
+    : stats.totalCount > 0 ? (1 - stats.selectedCount / stats.totalCount) : 0;
+  el('statRatio').textContent = (ratio * 100).toFixed(1) + '%';
+  el('statTotal').textContent = fmt(stats.totalCount);
+  el('statSelected').textContent = fmt(stats.selectedCount);
+  el('statDropped').textContent = fmt(stats.totalCount - stats.selectedCount);
+  el('statEff').textContent = corridor.effectiveBufferMeters.toFixed(0) + ' m';
+  el('statBytesNote').textContent = byteKnown
+    ? `字节口径:加载 ${fmtBytes(stats.estimatedSelectedBytes)} / 全量最深叶子 ${fmtBytes(stats.estimatedTotalBytes)}`
+    : '字节口径:第一版未估算资源体积,单元数裁减为可信指标。';
+}
+
+// ---- UI ----
+function el(id) { return document.getElementById(id); }
+
+function setStatus(text, isError) {
+  const s = el('status');
+  s.textContent = text;
+  s.classList.toggle('error', !!isError);
+}
+
+function renderPresets() {
+  const wrap = el('presets');
+  wrap.innerHTML = '';
+  for (const key of Object.keys(PRESETS)) {
+    const b = document.createElement('button');
+    b.textContent = PRESETS[key].name;
+    b.dataset.key = key;
+    b.classList.toggle('active', key === state.routeKey);
+    b.onclick = () => {
+      if (state.loadMode === 'planA') return; // 预设只服务走廊裁切
+      state.routeKey = key;
+      renderPresets();
+      runRouteCut();
+    };
+    wrap.appendChild(b);
+  }
+}
+
+function bindControls() {
+  el('modePlanA').addEventListener('click', () => setLoadMode('planA'));
+  el('modeLeaf').addEventListener('click', () => setLoadMode('leaf'));
+  el('toggleDebug').addEventListener('click', () => {
+    if (!tileset) return;
+    tileset.debugShowStatistics = !tileset.debugShowStatistics;
+    syncToggle('toggleDebug', tileset.debugShowStatistics);
+  });
+  el('buffer').addEventListener('input', (ev) => {
+    state.bufferMeters = Number(ev.target.value);
+    el('bufferVal').textContent = state.bufferMeters + ' m';
+    clearTimeout(bufferDebounceId);
+    bufferDebounceId = setTimeout(runRouteCut, 300);
+  });
+  el('dataset').addEventListener('change', async (ev) => {
+    if (cacheManager?.running) cacheManager.cancel();
+    state.datasetId = ev.target.value;
+    state.bbox = null; // 换数据集 → 重新取包围盒并飞行定位
+    el('datasetNote').textContent = '';
+    el('datasetNote').textContent = '数据集:' + state.datasetId;
+    stopPlanAStats();
+    await refreshCacheUi();
+    if (state.loadMode === 'planA') await loadPlanA();
+    else await runRouteCut();
+  });
+  el('toggleBasemap').addEventListener('click', () => {
+    setBasemap(state.basemap === 'esri' ? 'osm' : 'esri');
+  });
+  el('toggle3D').addEventListener('click', () => {
+    state.show3D = !state.show3D;
+    syncToggle('toggle3D', state.show3D);
+    if (tileset) tileset.show = state.show3D;
+  });
+  el('toggleFootprints').addEventListener('click', () => {
+    state.showFootprints = !state.showFootprints;
+    syncToggle('toggleFootprints', state.showFootprints);
+    redrawFootprints();
+  });
+  el('toggleCorridor').addEventListener('click', () => {
+    state.showCorridor = !state.showCorridor;
+    syncToggle('toggleCorridor', state.showCorridor);
+    for (const e of corridorGroup.entities.values) e.show = state.showCorridor;
+    for (const e of routeGroup.entities.values) e.show = state.showCorridor;
+  });
+  el('startCache').addEventListener('click', async () => {
+    if (!cacheManager || !cacheManifest || cacheManager.running) return;
+    cacheManager.running = true;
+    el('startCache').disabled = true;
+    try { await cacheManager.start(cacheManifest); }
+    finally { cacheManager.running = false; el('startCache').disabled = false; }
+  });
+  el('pauseCache').addEventListener('click', () => {
+    if (!cacheManager) return;
+    if (cacheManager.paused) { cacheManager.resume(); el('pauseCache').textContent = '暂停'; }
+    else { cacheManager.pause(); el('pauseCache').textContent = '继续'; }
+  });
+  el('clearCache').addEventListener('click', async () => {
+    if (!cacheManager || !cacheManifest) return;
+    await cacheManager.clear(cacheManifest);
+    await refreshCacheUi();
+  });
+}
+
+function formatCacheBytes(bytes) {
+  if (bytes === null || bytes === undefined) return '—';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function updateCacheUi(status) {
+  if (!status) return;
+  el('cacheStatus').textContent = status.status || '—';
+  el('cacheProgress').textContent = status.totalTiles
+    ? `${status.cachedTiles}/${status.totalTiles} · ${Math.round((status.progress || 0) * 100)}%`
+    : '清单为空';
+  el('cacheStorage').textContent = status.quota
+    ? `${formatCacheBytes(status.usage)} / ${formatCacheBytes(status.quota)}${status.persistent ? ' · 持久' : ''}`
+    : '浏览器不支持容量查询';
+  if (status.status === 'INSUFFICIENT_STORAGE') {
+    el('cacheNote').textContent = `空间不足:还需 ${formatCacheBytes(status.requiredBytes)},可用 ${formatCacheBytes(status.availableBytes)}。`;
+  } else if (status.totalTiles === 0) {
+    el('cacheNote').textContent = '当前数据集没有匹配 L23/L24 的资源,请检查 manifest 层级规则。';
+  }
+}
+
+async function refreshCacheUi() {
+  if (!window.TileCache || !state.datasetId) return;
+  try {
+    const url = `/api/cache/manifest?datasetId=${encodeURIComponent(state.datasetId)}&group=${encodeURIComponent(window.TileCache.DEFAULT_GROUP)}`;
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`manifest HTTP ${response.status}`);
+    cacheManifest = await response.json();
+    cacheManager = new window.TileCache.PreloadManager({ onProgress: updateCacheUi });
+    updateCacheUi(await cacheManager.getStatus(cacheManifest));
+  } catch (error) {
+    el('cacheStatus').textContent = '不可用';
+    el('cacheNote').textContent = `缓存清单加载失败: ${error.message}`;
+  }
+}
+
+/** 同步开关按钮的 active/off 视觉态。 */
+function syncToggle(id, on) {
+  const b = el(id);
+  b.classList.toggle('active', on);
+  b.classList.toggle('off', !on);
+}
+
+function redrawFootprints() {
+  for (const e of footprintsGroup.entities.values) {
+    e.show = state.showFootprints;
+  }
+}
+
+// ---- 启动 ----
+async function boot() {
+  await initLayers();
+  renderPresets();
+  bindControls();
+  try {
+    const resp = await fetch('/api/datasets');
+    const datasets = await resp.json();
+    const sel = el('dataset');
+    // "全部"复合选项:警航 18 个数据集一次 fromUrl 加载(共享 §5.3 内存预算),仅作总览。
+    const allOpt = document.createElement('option');
+    allOpt.value = '__all__';
+    allOpt.textContent = '★ 全部(18 数据集 · 分片总览)';
+    sel.appendChild(allOpt);
+    for (const d of datasets) {
+      const o = document.createElement('option');
+      o.value = d.id;
+      o.textContent = d.id + ' (' + d.path.replace(/^.*\/(?=[^/]+\/[^/]+$)/, '…/') + ')';
+      sel.appendChild(o);
+    }
+    if (datasets.length === 0) throw new Error('无可用数据集(服务端注册为空)');
+    // 默认先验证单个真实数据集,避免 18 个分散片区的总览误判为模型未贴合地图。
+    // 需要总览时仍可在下拉框中主动选择“全部”。
+    state.datasetId = datasets.some((d) => d.id === 'wuyuan')
+      ? 'wuyuan'
+      : datasets[0].id;
+    sel.value = state.datasetId;
+    el('datasetNote').textContent = '数据集:' + state.datasetId;
+    await refreshCacheUi();
+  } catch (e) {
+    setStatus('无法获取数据集列表: ' + e.message, true);
+    return;
+  }
+  // 初始模式按钮视觉态 + 按模式显隐统计区/leaf 控件,再据此加载。
+  syncToggle('modePlanA', state.loadMode === 'planA');
+  syncToggle('modeLeaf', state.loadMode === 'leaf');
+  syncStatsPanelMode();
+  if (state.loadMode === 'planA') await loadPlanA();
+  else await runRouteCut();
+}
+
+boot();
+</script>
+</body>
+</html>
